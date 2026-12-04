@@ -270,12 +270,20 @@ select:focus{border-color:var(--blue)}
   .btn-primary:hover{background:#226a9c;border-color:#226a9c}
   .play-btn{box-shadow:0 4px 16px rgba(42,127,184,.32)}
   .logo{box-shadow:none}
-  .card,.login-card,.folder-row,.ep-row,.note-item,.collab-row,.modal,.ep-dropdown{background:#1a1a18}
+  .card,.login-card,.folder-row,.ep-row,.note-item,.collab-row,.modal,.ep-dropdown,.comm-rec,.comm-saved,.staged-icon{background:#1a1a18}
   .tab.active{background:#2e2e2b}
-  input[type=text],input[type=password],select{background:#1a1a18;color:var(--g900)}
+  input[type=text],input[type=password],select{background-color:#1a1a18;color:var(--g900)}
+  select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b4b2a9' stroke-width='2' stroke-linecap='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E")}
   .prog-thumb{border-color:#1a1a18}
   .ndot{border-color:#1a1a18}
+  .note-scrub-thumb{border-color:#1a1a18}
   .ep-dropdown button{color:var(--g900)}
+  .comm-saved-text.warn,.note-status.warn,.ep-dropdown .danger{color:#f0a0a0}
+  .ep-dropdown .danger:hover{background:#3d1c1c}
+  .comm-saved .btn{background:#3a3a36;color:#f5f4f0;border-color:#b4b2a9}
+  .comm-saved .btn:hover{background:#4a4a45;color:#f5f4f0;border-color:#f5f4f0}
+  .note-item.active .nplay svg{fill:#1a1a18}
+  .toast{box-shadow:0 0 0 1px #f5f4f0,0 8px 24px rgba(0,0,0,.5)}
   .status-needs-review{background:#0c1e30;color:#85B7EB}
   .status-in-progress{background:#2a1e08;color:#FAC775}
   .status-done{background:#173404;color:#C0DD97}
