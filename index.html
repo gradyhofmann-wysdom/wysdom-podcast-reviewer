@@ -127,6 +127,14 @@ label{display:block;font-size:12px;font-weight:500;color:var(--g600);margin-bott
 .note-item.active{border-color:var(--blue);background:var(--blue-light)}
 .note-item.note-done{opacity:.45}
 .note-item.note-done .note-ts{text-decoration:line-through}
+.notes-trash{margin-top:1.15rem;padding-top:1rem;border-top:1px solid var(--g200)}
+.notes-trash-head{display:flex;align-items:center;gap:8px;margin-bottom:.35rem;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--g900)}
+.notes-trash-count{letter-spacing:0;text-transform:none;font-size:11px;font-weight:600;color:var(--g900);background:var(--g200);border-radius:20px;min-width:1.25rem;text-align:center;padding:1px 6px;font-variant-numeric:tabular-nums}
+.notes-trash-note{font-size:12px;line-height:1.45;color:var(--g600);margin-bottom:.75rem}
+.note-trash-actions{display:flex;justify-content:flex-end}
+.note-restore{flex-shrink:0;background:var(--g200);color:var(--g900);border-color:var(--g200)}
+.note-restore:hover{background:var(--g100)}
+.empty.notes-empty-quiet{padding:.15rem 0 .85rem;text-align:left;color:var(--g600)}
 .note-dismiss{width:24px;height:24px;border-radius:50%;border:none;background:none;cursor:pointer;display:flex;align-items:center;justify-content:center;color:var(--g400);flex-shrink:0;padding:0}
 .note-dismiss:hover{background:var(--g200);color:var(--g600)}
 .note-dismiss svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -134,7 +142,8 @@ label{display:block;font-size:12px;font-weight:500;color:var(--g600);margin-bott
 .note-download:hover{background:var(--g200);color:var(--g600)}
 .note-download svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .note-download.loading{opacity:.5;pointer-events:none}
-.note-top{display:flex;align-items:center;gap:10px;cursor:pointer}
+.note-top{display:flex;align-items:center;gap:10px;cursor:pointer;min-width:0}
+.note-ts,.badge-comm,.nplay,.note-download,.note-dismiss{flex-shrink:0}
 .note-ts{font-size:12px;font-weight:600;color:var(--blue);min-width:38px;font-variant-numeric:tabular-nums}
 .note-who{font-size:11px;color:var(--g600);min-width:56px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .note-who.mine{color:var(--blue);font-weight:600}
@@ -144,7 +153,7 @@ label{display:block;font-size:12px;font-weight:500;color:var(--g600);margin-bott
 .check-row{display:flex;align-items:flex-start;gap:9px;cursor:pointer;margin-top:.6rem}
 .check-row input{width:17px;height:17px;margin-top:1px;flex-shrink:0;accent-color:var(--navy)}
 .check-row span{font-size:12.5px;color:var(--g900);line-height:1.4}
-.note-wave{flex:1;display:flex;align-items:center;gap:2px;height:28px}
+.note-wave{flex:1;min-width:0;overflow:hidden;display:flex;align-items:center;gap:2px;height:28px}
 .note-wave span{display:inline-block;width:3px;border-radius:2px;background:var(--sky);opacity:.75}
 .nplay{width:28px;height:28px;border-radius:50%;background:var(--g200);display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .note-item.active .nplay{background:var(--blue)}
@@ -498,7 +507,7 @@ select:focus{border-color:var(--blue)}
             <li>When you're done, <b>scroll to the bottom</b> if you'd like to record a closing commentary for the episode.</li>
             <li id="guide-shared" style="display:none"><b>You're reviewing alongside someone else.</b> Their notes appear in the list below with their name on them — tap any note to hear it, then add your own thoughts on top. Hit <b>Refresh</b> above the list to pull in anything new.</li>
           </ol>
-          <p class="guide-foot">Safe to listen while driving — just tap the mic, talk, and tap again. You can review or delete anything in "Your notes" below.</p>
+          <p class="guide-foot">Safe to listen while driving — just tap the mic, talk, and tap again. You can review or delete anything in the notes list below. Deleted notes sit in Trash at the bottom until you restore them.</p>
         </div>
       </div>
 
@@ -1424,6 +1433,10 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && isSharedReview() && !isRec) refreshNotes();
 });
 
+// On-device trash. The recording stays in Supabase; this browser remembers
+// which note ids have been removed from the reviewer's list. There is no
+// expiry — they stay until restored or this site's data is cleared, and
+// they are not synced to any other browser or device.
 function loadDoneNotes() {
   const all = JSON.parse(localStorage.getItem('wysdom-done-notes') || '{}');
   doneNotes = new Set(all[String(currentEp.id)] || []);
@@ -1433,11 +1446,16 @@ function toggleNoteDone(noteId, prefix) {
   const all = JSON.parse(localStorage.getItem('wysdom-done-notes') || '{}');
   const epKey = String(currentEp.id);
   const list = new Set(all[epKey] || []);
-  if (list.has(noteId)) list.delete(noteId); else list.add(noteId);
+  const trashing = !list.has(noteId);
+  if (trashing) list.add(noteId); else list.delete(noteId);
   all[epKey] = [...list];
   localStorage.setItem('wysdom-done-notes', JSON.stringify(all));
   doneNotes = list;
   renderNotes(prefix);
+  if (prefix === 'r') {
+    renderDots(prefix);
+    toast(trashing ? 'Moved to Trash.' : 'Note restored.');
+  }
 }
 
 async function downloadNote(n, btn) {
@@ -1466,6 +1484,8 @@ function renderDots(prefix) {
   if (!track || !audio.duration) return;
   track.querySelectorAll('.ndot').forEach(d => d.remove());
   notes.forEach((n, i) => {
+    // Reviewer trash hides the note from the timeline as well as the list.
+    if (prefix === 'r' && doneNotes.has(n.id)) return;
     const dot = document.createElement('div');
     dot.className = 'ndot';
     dot.style.left = (n.timestamp_sec / audio.duration * 100) + '%';
@@ -1480,45 +1500,100 @@ function renderNotes(prefix) {
   const el = document.getElementById(listId);
   if (!el) return;
   if (!notes.length) { el.innerHTML = '<div class="empty">No notes yet.</div>'; return; }
-  el.innerHTML = '';
+
+  // Reviewer delete moves a note into Trash. The producer list still marks
+  // a note done in place — that view of other reviewers' notes stays as it was.
+  const trashUi = prefix === 'r';
+  const visible = [];
+  const trashed = [];
   notes.forEach((n, i) => {
-    const active = activeNote === i;
-    const done = doneNotes.has(n.id);
-    const who = n.collaborators?.name || '';
-    const shared = isSharedReview();
-    const mine = !!(collaborator && n.collaborator_id === collaborator.id);
-    const whoLabel = shared ? (mine ? 'You' : (who || 'Reviewer')) : who;
-    const item = document.createElement('div');
-    item.className = 'note-item' + (active ? ' active' : '') + (done ? ' note-done' : '')
-      + (shared && !mine ? ' theirs' : '');
-    item.id = 'ni-' + i;
-    item.innerHTML = `
-      <div class="note-top">
-        <span class="note-ts">${n.is_commentary ? 'End' : fmt(n.timestamp_sec)}</span>
-        ${n.is_commentary ? '<span class="badge-comm">Commentary</span>' : ''}
-        ${whoLabel ? `<span class="note-who${shared && mine ? ' mine' : ''}">${whoLabel}</span>` : ''}
-        ${active ? '' : `<div class="note-wave">${WH.map(h=>`<span style="height:${h}px"></span>`).join('')}</div>`}
-        <div class="nplay"><svg viewBox="0 0 24 24">${active ? '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>' : '<path d="M5 3l14 9-14 9V3z"/>'}</svg></div>
-        <button class="note-download" title="Download this clip"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 19h14"/></svg></button>
-        <button class="note-dismiss" title="${done ? 'Mark as not done' : 'Mark as done'}">${done
-          ? '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.7 3"/><path d="M3 3v6h6"/></svg>'
-          : '<svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'}</button>
-      </div>
-      ${active ? `
-      <div class="note-scrub-row">
-        <div class="note-scrub-area" id="scrub-area-${i}">
-          <div class="note-scrub-track"><div class="note-scrub-bar" id="scrub-bar-${i}"></div></div>
-          <div class="note-scrub-thumb" id="scrub-thumb-${i}"></div>
-        </div>
-        <div class="note-scrub-time"><span id="scrub-cur-${i}">0:00</span><span id="scrub-dur-${i}">0:00</span></div>
-      </div>
-      <div class="note-status" id="note-status-${i}"></div>` : ''}`;
-    item.querySelector('.note-top').onclick = () => playNote(i, prefix);
-    item.querySelector('.note-download').onclick = (e) => { e.stopPropagation(); downloadNote(n, e.currentTarget); };
-    item.querySelector('.note-dismiss').onclick = (e) => { e.stopPropagation(); toggleNoteDone(n.id, prefix); };
-    el.appendChild(item);
-    if (active) setupNoteScrub(i);
+    if (trashUi && doneNotes.has(n.id)) trashed.push(i);
+    else visible.push(i);
   });
+
+  el.innerHTML = '';
+  if (!visible.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty notes-empty-quiet';
+    empty.textContent = 'No notes in this list.';
+    el.appendChild(empty);
+  }
+  visible.forEach(i => appendNoteItem(el, i, prefix, false));
+  if (trashed.length) el.appendChild(trashSectionEl(trashed, prefix));
+  // Scrub wiring has to wait until Trash is in the document — a deleted
+  // note that is still playing lives inside that section.
+  if (activeNote >= 0) setupNoteScrub(activeNote);
+}
+
+function appendNoteItem(parent, i, prefix, inTrash) {
+  parent.appendChild(noteItemEl(i, prefix, inTrash));
+}
+
+function noteItemEl(i, prefix, inTrash) {
+  const n = notes[i];
+  const active = activeNote === i;
+  const done = !inTrash && doneNotes.has(n.id);
+  const who = n.collaborators?.name || '';
+  const shared = isSharedReview();
+  const mine = !!(collaborator && n.collaborator_id === collaborator.id);
+  const whoLabel = shared ? (mine ? 'You' : (who || 'Reviewer')) : who;
+  const item = document.createElement('div');
+  item.className = 'note-item' + (active ? ' active' : '') + (done ? ' note-done' : '')
+    + (shared && !mine ? ' theirs' : '');
+  item.id = 'ni-' + i;
+  const dismissLabel = done ? 'Mark as not done' : (prefix === 'r' ? 'Delete note' : 'Mark as done');
+  item.innerHTML = `
+    <div class="note-top">
+      <span class="note-ts">${n.is_commentary ? 'End' : fmt(n.timestamp_sec)}</span>
+      ${n.is_commentary ? '<span class="badge-comm">Commentary</span>' : ''}
+      ${whoLabel ? `<span class="note-who${shared && mine ? ' mine' : ''}">${whoLabel}</span>` : ''}
+      ${active ? '' : `<div class="note-wave">${WH.map(h=>`<span style="height:${h}px"></span>`).join('')}</div>`}
+      <div class="nplay"><svg viewBox="0 0 24 24">${active ? '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>' : '<path d="M5 3l14 9-14 9V3z"/>'}</svg></div>
+      <button class="note-download" title="Download this clip" aria-label="Download this clip"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 19h14"/></svg></button>
+      ${inTrash ? '' : `<button class="note-dismiss" title="${dismissLabel}" aria-label="${dismissLabel}">${done
+        ? '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.7 3"/><path d="M3 3v6h6"/></svg>'
+        : '<svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'}</button>`}
+    </div>
+    ${inTrash ? '<div class="note-trash-actions"><button class="btn btn-sm note-restore" type="button">Restore</button></div>' : ''}
+    ${active ? `
+    <div class="note-scrub-row">
+      <div class="note-scrub-area" id="scrub-area-${i}">
+        <div class="note-scrub-track"><div class="note-scrub-bar" id="scrub-bar-${i}"></div></div>
+        <div class="note-scrub-thumb" id="scrub-thumb-${i}"></div>
+      </div>
+      <div class="note-scrub-time"><span id="scrub-cur-${i}">0:00</span><span id="scrub-dur-${i}">0:00</span></div>
+    </div>
+    <div class="note-status" id="note-status-${i}"></div>` : ''}`;
+  item.querySelector('.note-top').onclick = () => playNote(i, prefix);
+  item.querySelector('.note-download').onclick = (e) => { e.stopPropagation(); downloadNote(n, e.currentTarget); };
+  const dismissBtn = item.querySelector('.note-dismiss');
+  if (dismissBtn) dismissBtn.onclick = (e) => { e.stopPropagation(); toggleNoteDone(n.id, prefix); };
+  const restoreBtn = item.querySelector('.note-restore');
+  if (restoreBtn) restoreBtn.onclick = (e) => { e.stopPropagation(); toggleNoteDone(n.id, prefix); };
+  return item;
+}
+
+function trashSectionEl(indices, prefix) {
+  const wrap = document.createElement('div');
+  wrap.className = 'notes-trash';
+  wrap.setAttribute('role', 'region');
+  wrap.setAttribute('aria-label', 'Trash, ' + indices.length + (indices.length === 1 ? ' note' : ' notes'));
+  const head = document.createElement('div');
+  head.className = 'notes-trash-head';
+  const label = document.createElement('span');
+  label.textContent = 'Trash';
+  const count = document.createElement('span');
+  count.className = 'notes-trash-count';
+  count.textContent = String(indices.length);
+  head.appendChild(label);
+  head.appendChild(count);
+  const note = document.createElement('p');
+  note.className = 'notes-trash-note';
+  note.textContent = 'Removed from this list in this browser. Restore puts a note back.';
+  wrap.appendChild(head);
+  wrap.appendChild(note);
+  indices.forEach(i => appendNoteItem(wrap, i, prefix, true));
+  return wrap;
 }
 
 function updateNoteScrub(i) {
