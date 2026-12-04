@@ -1763,10 +1763,113 @@ function startRecTimer() {
 
 function stopRecTimer() { clearInterval(recTimerInt); recTimerInt = null; }
 
+// ── PCM SAFETY NET ──────────────────────────────
+// Some iPhone/Safari builds hand MediaRecorder's MP4 writer only the first
+// fragment (~0.5 s of room noise) and still report success. So we also tap the
+// mic through Web Audio into plain 16 kHz PCM. After stop we compare the two
+// and upload whichever one actually covers the time the person talked.
+const PCM_RATE = 16000;
+let pcmCtx = null, pcmSrc = null, pcmProc = null, pcmMute = null;
+let pcmPieces = [], pcmSamples = 0, pcmAcc = 0, pcmCnt = 0, pcmPos = 0, pcmRatio = 3;
+let recStopMs = 0;
+let recStarting = false;
+let pcmFirstBuf = null;   // resolves once the tap has delivered its first buffer
+
+function pcmOpenContext() {      // must run synchronously inside the tap
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    pcmCtx = new AC();
+    if (pcmCtx.resume) pcmCtx.resume().catch(() => {});
+  } catch (e) { pcmCtx = null; }
+}
+
+function pcmStart(stream) {
+  pcmPieces = []; pcmSamples = 0; pcmAcc = 0; pcmCnt = 0; pcmPos = 0;
+  let firstDone; pcmFirstBuf = new Promise(r => { firstDone = r; });
+  if (!pcmCtx) { firstDone(); return; }
+  try {
+    pcmRatio = pcmCtx.sampleRate / PCM_RATE;
+    pcmSrc = pcmCtx.createMediaStreamSource(stream);
+    pcmProc = pcmCtx.createScriptProcessor(4096, 1, 1);
+    pcmMute = pcmCtx.createGain(); pcmMute.gain.value = 0;   // keep the node alive, play nothing
+    pcmProc.onaudioprocess = e => {
+      firstDone();
+      const inp = e.inputBuffer.getChannelData(0);
+      const out = new Int16Array(Math.ceil(inp.length / pcmRatio) + 1);
+      let n = 0;
+      for (let i = 0; i < inp.length; i++) {
+        pcmAcc += inp[i]; pcmCnt++; pcmPos++;
+        if (pcmPos >= pcmRatio) {
+          const v = Math.max(-1, Math.min(1, pcmAcc / pcmCnt));
+          out[n++] = v < 0 ? v * 0x8000 : v * 0x7FFF;
+          pcmAcc = 0; pcmCnt = 0; pcmPos -= pcmRatio;
+        }
+      }
+      pcmPieces.push(out.subarray(0, n)); pcmSamples += n;
+    };
+    pcmSrc.connect(pcmProc); pcmProc.connect(pcmMute); pcmMute.connect(pcmCtx.destination);
+  } catch (e) { console.warn('PCM tap unavailable', e); pcmProc = null; firstDone(); }
+}
+
+function pcmStopTap() {
+  try { if (pcmProc) { pcmProc.onaudioprocess = null; pcmProc.disconnect(); } } catch (e) {}
+  try { if (pcmSrc) pcmSrc.disconnect(); } catch (e) {}
+  try { if (pcmMute) pcmMute.disconnect(); } catch (e) {}
+  pcmProc = pcmSrc = pcmMute = null;
+}
+
+function pcmCloseContext(ctx) {
+  const c = ctx === undefined ? pcmCtx : ctx;
+  try { if (c && c.close) c.close(); } catch (e) {}
+  if (ctx === undefined) pcmCtx = null;
+}
+
+function pcmSeconds() { return pcmSamples / PCM_RATE; }
+
+// Take ownership of the captured PCM so a new recording started while this one
+// is still being saved can't overwrite it.
+function pcmTake() {
+  const snap = { pieces: pcmPieces, samples: pcmSamples, ctx: pcmCtx };
+  pcmPieces = []; pcmSamples = 0; pcmCtx = null;
+  return snap;
+}
+
+function pcmToWavBlob(pieces, pcmSamples) {
+  const ab = new ArrayBuffer(44 + pcmSamples * 2);
+  const v = new DataView(ab);
+  const ws = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  ws(0, 'RIFF'); v.setUint32(4, 36 + pcmSamples * 2, true); ws(8, 'WAVE');
+  ws(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, PCM_RATE, true); v.setUint32(28, PCM_RATE * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  ws(36, 'data'); v.setUint32(40, pcmSamples * 2, true);
+  let off = 44;
+  for (const piece of pieces) for (let i = 0; i < piece.length; i++, off += 2) v.setInt16(off, piece[i], true);
+  return new Blob([ab], { type: 'audio/wav' });
+}
+
+// How long is the clip MediaRecorder produced, really? 0 if it can't be decoded.
+// Uses an OfflineAudioContext: it needs no tap/gesture and doesn't touch the
+// live audio session. Gives up after 8 s (counts as "can't tell" = 0).
+async function decodedSeconds(blob) {
+  try {
+    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const ctx = new OAC(1, 1, 44100);
+    const ab = await blob.arrayBuffer();
+    const buf = await Promise.race([
+      ctx.decodeAudioData(ab),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('decode timeout')), 8000))
+    ]);
+    return buf.duration || 0;
+  } catch (e) { return 0; }
+}
+
 // Stop and save whatever has been captured so far.
 function stopRecording(reason) {
   if (!isRec || !recorder) return;
   recStopReason = reason || null;
+  recStopMs = Date.now();
   try { recorder.requestData(); } catch (e) {}   // flush the tail chunk
   try { recorder.stop(); } catch (e) {}
 }
@@ -1827,10 +1930,18 @@ function showCommSaved(idx, secs, reason) {
 }
 
 async function toggleRecord(isCommentary) {
+  if (recStarting) return;                       // a second tap while the mic prompt is open
   if (isRec) { stopRecording(null); return; }
+  recStarting = true;
+  pcmOpenContext();                              // inside the tap so iOS lets it run
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch { toast('Mic access denied. Please allow microphone access.'); return; }
+  catch { recStarting = false; pcmCloseContext(); toast('Mic access denied. Please allow microphone access.'); return; }
+
+  // iOS can leave the context suspended once the mic opens; wake it, briefly.
+  if (pcmCtx && pcmCtx.state !== 'running') {
+    try { await Promise.race([pcmCtx.resume(), new Promise(r => setTimeout(r, 1500))]); } catch (e) {}
+  }
 
   const commentary = !!isCommentary;
   pendingCommentary = commentary;
@@ -1845,11 +1956,18 @@ async function toggleRecord(isCommentary) {
   setPlayIcon('r', 'play');
   recChunks = [];
   recStopReason = null;
+  recStopMs = 0;
   document.getElementById('comm-saved').style.display = 'none';
 
   // Let the browser choose its own container. Forcing one it merely claims to
   // support produced truncated files; we read back the real type below.
-  recorder = new MediaRecorder(stream);
+  try { recorder = new MediaRecorder(stream); }
+  catch (e) {
+    recStarting = false; pcmCloseContext();
+    try { stream.getTracks().forEach(t => t.stop()); } catch (e2) {}
+    toast('This browser could not start recording.');
+    return;
+  }
   recorder.ondataavailable = e => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
   recorder.onerror = () => stopRecording('interrupted');
   // If the OS pulls the mic away (call, screen lock, another app), save what we have.
@@ -1857,8 +1975,12 @@ async function toggleRecord(isCommentary) {
 
   recorder.onstop = async () => {
     isRec = false;
-    const elapsed = (Date.now() - recStartMs) / 1000;
+    // Snapshot everything this recording owns, synchronously, before any await.
+    const rec = recorder;
     const reason = recStopReason;
+    const chunks = recChunks; recChunks = [];
+    const pcm = pcmTake();
+    const stoppedAt = recStopMs || Date.now();
     stopRecTimer();
     releaseWakeLock();
     document.getElementById('mic-btn').classList.remove('recording');
@@ -1866,25 +1988,40 @@ async function toggleRecord(isCommentary) {
     document.getElementById('comm-rec').classList.remove('on');
     setCommentaryBtn(false);
     try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    pcmStopTap();
 
-    // Save with the container the recorder actually produced, not a guess.
-    const actualMime = ((recorder && recorder.mimeType) || 'audio/webm').split(';')[0];
-    const blob = new Blob(recChunks, { type: actualMime });
-    recChunks = [];
+    // What MediaRecorder produced, using the container it actually chose.
+    const actualMime = ((rec && rec.mimeType) || 'audio/webm').split(';')[0];
+    let blob = new Blob(chunks, { type: actualMime });
+    let mime = actualMime;
+    const pcmSecs = pcm.samples / PCM_RATE;
 
-    // An empty blob used to upload happily, leaving a note that existed but
-    // played nothing. Fail loudly instead of saving silence.
-    if (blob.size < 1200) {
-      toast('That recording came out empty — nothing was saved.');
-      if (commentary) showCommMessage('That recording came out empty, so nothing was saved. Tap "Record commentary" and try again — keep this page open while you talk.', true);
+    // Ground truth for how long they talked: the wall clock between start and stop.
+    const talked = (stoppedAt - recStartMs) / 1000;
+    const mrSecs = blob.size >= 1200 ? await decodedSeconds(blob) : 0;
+    console.info('[rec] talked', talked.toFixed(1), 's; MediaRecorder', mrSecs.toFixed(1), 's', blob.size, 'bytes', actualMime, 'pcm', pcmSecs.toFixed(1), 's');
+
+    // MediaRecorder came back short (the iPhone 0.5 s clip) but our PCM has it all.
+    if (pcmSecs >= 1 && mrSecs < talked * 0.8 - 1 && pcmSecs > mrSecs + 1) {
+      console.warn('[rec] MediaRecorder output is short; uploading PCM WAV instead');
+      blob = pcmToWavBlob(pcm.pieces, pcm.samples); mime = 'audio/wav';
+    }
+    const savedSecs = mime === 'audio/wav' ? pcmSecs : (mrSecs || talked);
+    pcm.pieces = null;
+    pcmCloseContext(pcm.ctx);
+
+    // Nothing usable, or a stray double tap: say so instead of saving noise.
+    if (blob.size < 1200 || savedSecs < 1) {
+      toast(talked >= 2 ? 'The microphone did not capture that, so nothing was saved. Please try again.' : 'That recording was too short, so nothing was saved.');
+      if (commentary) showCommMessage((talked >= 2 ? 'The microphone did not capture that, so nothing was saved.' : 'That recording was too short, so nothing was saved.') + ' Tap "Record commentary" and try again, and keep this page open while you talk.', true);
       return;
     }
 
-    const path = `note-${Date.now()}-${Math.random().toString(36).slice(2,8)}.${extForMime(actualMime)}`;
+    const path = `note-${Date.now()}-${Math.random().toString(36).slice(2,8)}.${extForMime(mime)}`;
     toast(commentary ? 'Saving commentary…' : 'Saving note…');
     if (commentary) showCommMessage('Saving your commentary… please keep this page open.', false);
 
-    const { error: upErr } = await sb.storage.from('notes').upload(path, blob, { contentType: actualMime });
+    const { error: upErr } = await sb.storage.from('notes').upload(path, blob, { contentType: mime });
     if (upErr) {
       toast('Error saving: ' + upErr.message);
       if (commentary) showCommMessage('Upload failed: ' + upErr.message + '. Nothing was lost on your device yet — try recording again on a stronger connection.', true);
@@ -1909,21 +2046,37 @@ async function toggleRecord(isCommentary) {
       return;
     }
 
-    toast(commentary ? 'Commentary saved — thank you!' : 'Note saved!');
+    const partial = talked >= 5 && savedSecs < talked * 0.8 - 1;   // we could only save part of it
+    toast(partial
+      ? 'Saved only ' + fmt(savedSecs) + ' of the ' + fmt(talked) + ' you recorded. The phone cut part of it off.'
+      : commentary ? 'Commentary saved (' + fmt(savedSecs) + '). Thank you!' : 'Note saved (' + fmt(savedSecs) + ')');
     await loadNotes('r');
 
     if (commentary) {
-      showCommSaved(notes.findIndex(n => n.file_path === path), elapsed, reason);
+      showCommSaved(notes.findIndex(n => n.file_path === path), savedSecs, reason);
     } else if (reason) {
-      toast('Recording stopped early — we saved the ' + fmt(elapsed) + ' we captured.');
+      toast('Recording stopped early. We saved the ' + fmt(savedSecs) + ' we captured.');
     }
     if (!commentary && wasPlaying) { audio.play(); setPlayIcon('r', 'pause'); }
   };
 
-  // A timeslice hands us a chunk every second. Without it everything is buffered
-  // until stop, so an interrupted recording came back empty or truncated.
-  recorder.start(1000);
+  pcmStart(stream);
+  // iPhone Safari (iOS 26) loses the end of an MP4 recording when a timeslice is
+  // used, so for MP4 we let it buffer and flush on stop(). Other browsers keep the
+  // 1 s slices so an interrupted recording still has most of its audio.
+  // Start both together: wait (up to 1.5 s) for the PCM tap to be live first, so
+  // the backup never misses the opening words.
+  try { await Promise.race([pcmFirstBuf, new Promise(r => setTimeout(r, 1500))]); } catch (e) {}
+  const isMp4 = /mp4|aac/i.test(recorder.mimeType || '');
+  try { if (isMp4) recorder.start(); else recorder.start(1000); }
+  catch (e) {
+    recStarting = false; pcmStopTap(); pcmCloseContext();
+    try { stream.getTracks().forEach(t => t.stop()); } catch (e2) {}
+    toast('This browser could not start recording.');
+    return;
+  }
   isRec = true;
+  recStarting = false;
   startRecTimer();
   acquireWakeLock();
   document.getElementById('rec-banner-text').textContent = commentary
