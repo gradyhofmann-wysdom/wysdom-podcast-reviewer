@@ -127,10 +127,14 @@ label{display:block;font-size:12px;font-weight:500;color:var(--g600);margin-bott
 .note-item.active{border-color:var(--blue);background:var(--blue-light)}
 .note-item.note-done{opacity:.45}
 .note-item.note-done .note-ts{text-decoration:line-through}
-.notes-trash{margin-top:1.15rem;padding-top:1rem;border-top:1px solid var(--g200)}
-.notes-trash-head{display:flex;align-items:center;gap:8px;margin-bottom:.35rem;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--g900)}
-.notes-trash-count{letter-spacing:0;text-transform:none;font-size:11px;font-weight:600;color:var(--g900);background:var(--g200);border-radius:20px;min-width:1.25rem;text-align:center;padding:1px 6px;font-variant-numeric:tabular-nums}
-.notes-trash-note{font-size:12px;line-height:1.45;color:var(--g600);margin-bottom:.75rem}
+.notes-trash{margin-top:1rem;padding-top:.35rem;border-top:1px solid var(--g200)}
+.notes-trash-toggle{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:10px 2px;border:none;border-radius:var(--r-md);background:transparent;font-family:inherit;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--g900);cursor:pointer;text-align:left;-webkit-appearance:none;appearance:none;touch-action:manipulation}
+.notes-trash-toggle:hover{background:var(--g100)}
+.notes-trash-toggle:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.notes-trash-chev{width:16px;height:16px;margin-left:auto;stroke:var(--g600);fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;transition:transform .18s}
+.notes-trash.collapsed .notes-trash-chev{transform:rotate(-90deg)}
+.notes-trash.collapsed .notes-trash-body{display:none}
+.notes-trash-note{font-size:12px;line-height:1.45;color:var(--g600);margin:0 0 .75rem}
 .note-trash-actions{display:flex;justify-content:flex-end}
 .note-restore{flex-shrink:0;background:var(--g200);color:var(--g900);border-color:var(--g200)}
 .note-restore:hover{background:var(--g100)}
@@ -744,6 +748,7 @@ let currentFolderEps = [];
 let currentEp = null;
 let notes = [];
 let activeNote = -1;
+let trashOpen = false; // reviewer Trash disclosure; not saved, starts closed each episode
 let doneNotes = new Set();
 let currentPrefix = 'r';
 let allEpisodes = [];
@@ -1301,6 +1306,7 @@ async function openEpisode(prefix, ep) {
   currentPrefix = prefix;
   notes = [];
   activeNote = -1;
+  trashOpen = false;
   stopNoteAudio();
 
   if (prefix === 'p') { hide('p-eplist'); show('p-player'); document.getElementById('p-ep-title').textContent = ep.title; document.getElementById('p-ep-sub').textContent = ep.folder; }
@@ -1518,6 +1524,7 @@ function renderNotes(prefix) {
     empty.textContent = 'No notes in this list.';
     el.appendChild(empty);
   }
+  if (!trashed.length) trashOpen = false;
   visible.forEach(i => appendNoteItem(el, i, prefix, false));
   if (trashed.length) el.appendChild(trashSectionEl(trashed, prefix));
   // Scrub wiring has to wait until Trash is in the document — a deleted
@@ -1575,24 +1582,38 @@ function noteItemEl(i, prefix, inTrash) {
 
 function trashSectionEl(indices, prefix) {
   const wrap = document.createElement('div');
-  wrap.className = 'notes-trash';
-  wrap.setAttribute('role', 'region');
-  wrap.setAttribute('aria-label', 'Trash, ' + indices.length + (indices.length === 1 ? ' note' : ' notes'));
-  const head = document.createElement('div');
-  head.className = 'notes-trash-head';
+  wrap.className = 'notes-trash' + (trashOpen ? '' : ' collapsed');
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'notes-trash-toggle';
+  btn.setAttribute('aria-expanded', trashOpen ? 'true' : 'false');
+  btn.setAttribute('aria-controls', 'notes-trash-body');
   const label = document.createElement('span');
-  label.textContent = 'Trash';
-  const count = document.createElement('span');
-  count.className = 'notes-trash-count';
-  count.textContent = String(indices.length);
-  head.appendChild(label);
-  head.appendChild(count);
+  label.textContent = 'Trash (' + indices.length + ')';
+  const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  chev.setAttribute('class', 'notes-trash-chev');
+  chev.setAttribute('viewBox', '0 0 24 24');
+  chev.setAttribute('aria-hidden', 'true');
+  const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  poly.setAttribute('points', '6 9 12 15 18 9');
+  chev.appendChild(poly);
+  btn.appendChild(label);
+  btn.appendChild(chev);
+  btn.addEventListener('click', () => {
+    trashOpen = !trashOpen;
+    wrap.classList.toggle('collapsed', !trashOpen);
+    btn.setAttribute('aria-expanded', trashOpen ? 'true' : 'false');
+  });
+  const body = document.createElement('div');
+  body.className = 'notes-trash-body';
+  body.id = 'notes-trash-body';
   const note = document.createElement('p');
   note.className = 'notes-trash-note';
   note.textContent = 'Removed from this list in this browser. Restore puts a note back.';
-  wrap.appendChild(head);
-  wrap.appendChild(note);
-  indices.forEach(i => appendNoteItem(wrap, i, prefix, true));
+  body.appendChild(note);
+  indices.forEach(i => appendNoteItem(body, i, prefix, true));
+  wrap.appendChild(btn);
+  wrap.appendChild(body);
   return wrap;
 }
 
